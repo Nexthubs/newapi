@@ -155,13 +155,41 @@ jobs:
             imzhaozhao/new-api:${{ needs.prepare.outputs.version }}-amd64 \
             imzhaozhao/new-api:${{ needs.prepare.outputs.version }}-arm64
 
+      - name: Resolve manifest digests
+        id: digests
+        run: |
+          PREFIX_DIGEST=$(docker buildx imagetools inspect "imzhaozhao/new-api:${{ needs.prepare.outputs.tag_prefix }}" --format '{{.Manifest.Digest}}')
+          VERSION_DIGEST=$(docker buildx imagetools inspect "imzhaozhao/new-api:${{ needs.prepare.outputs.version }}" --format '{{.Manifest.Digest}}')
+          echo "prefix=${PREFIX_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION_DIGEST}" >> "$GITHUB_OUTPUT"
+
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       - name: Sign manifests with cosign
+        env:
+          PREFIX_DIGEST: ${{ steps.digests.outputs.prefix }}
+          VERSION_DIGEST: ${{ steps.digests.outputs.version }}
         run: |
-          cosign sign --yes imzhaozhao/new-api:${{ needs.prepare.outputs.tag_prefix }}
-          cosign sign --yes imzhaozhao/new-api:${{ needs.prepare.outputs.version }}
+          set -euo pipefail
+
+          sign_digest() {
+            for attempt in 1 2 3 4 5; do
+              if cosign sign --yes "$1"; then
+                return 0
+              fi
+              echo "cosign sign failed for $1 (attempt ${attempt}/5)" >&2
+              if [ "${attempt}" -eq 5 ]; then
+                return 1
+              fi
+              sleep $((attempt * 10))
+            done
+          }
+
+          sign_digest "imzhaozhao/new-api@${PREFIX_DIGEST}"
+          if [ "${VERSION_DIGEST}" != "${PREFIX_DIGEST}" ]; then
+            sign_digest "imzhaozhao/new-api@${VERSION_DIGEST}"
+          fi
 
       - name: Output manifest digest
         run: |
