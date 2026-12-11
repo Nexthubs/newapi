@@ -11,6 +11,11 @@ on:
         description: 'Tag name to build (e.g., v0.10.8-alpha.3)'
         required: true
         type: string
+      skip_rekor:
+        description: 'Skip Rekor transparency log upload (use only during a sigstore outage)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build_single_arch:
@@ -93,7 +98,28 @@ jobs:
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       - name: Sign image with cosign
-        run: cosign sign --yes imzhaozhao/new-api@${{ steps.build.outputs.digest }}
+        env:
+          SKIP_REKOR: ${{ github.event.inputs.skip_rekor || 'false' }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+
+          sign_args=()
+          if [ "${SKIP_REKOR}" = "true" ]; then
+            sign_args+=(--tlog-upload=false)
+            echo "::warning::Signing without Rekor transparency log because skip_rekor is enabled"
+          fi
+
+          for attempt in 1 2 3 4 5; do
+            if cosign sign --yes "${sign_args[@]}" "imzhaozhao/new-api@${IMAGE_DIGEST}"; then
+              exit 0
+            fi
+            echo "cosign sign failed for imzhaozhao/new-api@${IMAGE_DIGEST} (attempt ${attempt}/5)" >&2
+            if [ "${attempt}" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
 
       - name: Image summary
         run: |
@@ -149,14 +175,21 @@ jobs:
 
       - name: Sign manifests with cosign
         env:
+          SKIP_REKOR: ${{ github.event.inputs.skip_rekor || 'false' }}
           VERSION_DIGEST: ${{ steps.digests.outputs.version }}
           LATEST_DIGEST: ${{ steps.digests.outputs.latest }}
         run: |
           set -euo pipefail
 
+          sign_args=()
+          if [ "${SKIP_REKOR}" = "true" ]; then
+            sign_args+=(--tlog-upload=false)
+            echo "::warning::Signing without Rekor transparency log because skip_rekor is enabled"
+          fi
+
           sign_digest() {
             for attempt in 1 2 3 4 5; do
-              if cosign sign --yes "$1"; then
+              if cosign sign --yes "${sign_args[@]}" "$1"; then
                 return 0
               fi
               echo "cosign sign failed for $1 (attempt ${attempt}/5)" >&2
